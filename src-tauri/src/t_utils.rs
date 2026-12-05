@@ -583,6 +583,12 @@ pub fn content_readable(path: &str) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && !is_cloud_only(&m))
 }
 
+/// True when a thumbnail can be made without downloading: the content is local,
+/// or the file is online-only and the OS can supply its thumbnail.
+pub fn thumbnail_source_available(path: &str) -> bool {
+    content_readable(path) || crate::t_cloud_thumb::eligible(path)
+}
+
 /// True for an existing cloud-only file (live attributes).
 pub fn is_cloud_only_path(path: &str) -> bool {
     std::fs::metadata(path).is_ok_and(|m| is_cloud_only(&m))
@@ -3313,7 +3319,7 @@ pub fn sync_single_folder(
 }
 
 fn should_process_synced_file(file: &AFile, file_type: i64, threshold: i64) -> bool {
-    if file.cloud_only || !file.album_visible || dimensions_excluded(file_type, file.width.unwrap_or(0), file.height.unwrap_or(0), threshold) { return false; }
+    if (file.cloud_only && !crate::t_cloud_thumb::enabled()) || !file.album_visible || dimensions_excluded(file_type, file.width.unwrap_or(0), file.height.unwrap_or(0), threshold) { return false; }
     if !file.has_thumbnail.unwrap_or(false) {
         return true;
     }
@@ -4324,7 +4330,7 @@ fn index_single_file(
                             _ => false,
                         };
 
-                        let task = if fully_indexed || file.cloud_only {
+                        let task = if fully_indexed || (file.cloud_only && !crate::t_cloud_thumb::enabled()) {
                             None
                         } else {
                             Some(ThumbnailTask {
@@ -4402,7 +4408,7 @@ async fn process_thumbnail_task(
                 task_for_thumb.thumbnail_size, task_for_thumb.prefer_embedded_raw_thumbnail, false)
         });
         match generated {
-            Ok((refresh, None)) => !refresh.skipped,
+            Ok((refresh, None)) => !refresh.skipped || refresh.file.has_thumbnail == Some(true),
             Ok((_, Some(error))) | Err(error) => {
                 eprintln!("Failed to generate thumb for {}: {error}", task_for_thumb.file_path);
                 false

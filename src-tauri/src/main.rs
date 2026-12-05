@@ -46,6 +46,7 @@ mod t_similar;
 mod t_sqlite;
 mod t_storage;
 mod t_cache_storage;
+mod t_cloud_thumb;
 mod t_startup;
 mod t_utils;
 mod t_video;

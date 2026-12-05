@@ -8003,10 +8003,11 @@ impl AThumb {
         seek_percent: Option<u8>,
         force_jpeg: bool,
     ) -> Result<Option<Self>, String> {
-        if !t_utils::content_readable(file_path) {
+        let os_thumbnail = crate::t_cloud_thumb::eligible(file_path);
+        if !os_thumbnail && !t_utils::content_readable(file_path) {
             return Self::fetch_for_library(file_id, library_id);
         }
-        if file_type == 3 {
+        if file_type == 3 && !os_thumbnail {
             if let Some(companion) = crate::t_raw_display::paired_file(file_id, prefer_embedded_raw_thumbnail) {
                 if let (Some(companion_id), Some(path)) = (companion.id, companion.file_path.as_deref()) {
                     if let Ok(Some(mut thumb)) = Self::new_for_library(
@@ -8024,7 +8025,13 @@ impl AThumb {
                 }
             }
         }
-        let (thumb_data, error_code) = match file_type {
+        let (thumb_data, error_code) = if os_thumbnail {
+            // The Shell thumbnail is already oriented and never reads the original.
+            match crate::t_cloud_thumb::shell_thumbnail(file_path, thumbnail_size) {
+                Some(data) => (Some(data), 0),
+                None => (None, 1),
+            }
+        } else { match file_type {
             1 => {
                 // image
                 let original = (!force_jpeg)
@@ -8092,7 +8099,7 @@ impl AThumb {
                 }
             }
             _ => (None, 1),
-        };
+        } };
 
         let thumb_mtime = Self::get_source_mtime(file_path);
         // Retain the policy key on RAW failures too, so another policy retries
@@ -8320,7 +8327,7 @@ impl AThumb {
         let Some(path) = file.file_path.as_deref() else {
             return Ok(false);
         };
-        if !file.album_accessible || !t_utils::content_readable(path) {
+        if !file.album_accessible || !t_utils::thumbnail_source_available(path) {
             return Ok(false);
         }
         let id = file.id.ok_or("File id missing")?;
@@ -8473,8 +8480,9 @@ impl AThumb {
         seek_percent: Option<u8>,
         force_jpeg: bool,
     ) -> Result<Option<Self>, String> {
-        // Reading an online-only original would download it; keep whatever is cached.
-        if t_utils::is_cloud_only_path(file_path) {
+        // Reading an online-only original would download it; keep whatever is
+        // cached unless the OS can supply the thumbnail without downloading.
+        if t_utils::is_cloud_only_path(file_path) && !crate::t_cloud_thumb::enabled() {
             return Self::fetch_for_library(file_id, library_id);
         }
         let source_version = Self::failure_version(file_id, file_path, thumbnail_size, orientation, prefer_embedded_raw_thumbnail);
@@ -8639,7 +8647,9 @@ impl AThumb {
     ) -> Result<(MetadataRefresh, Option<String>), String> {
         Self::with_generation_guard(file_id, size, || {
             let mut refresh = AFile::refresh_metadata(file_id, force_metadata)?;
-            if refresh.skipped {
+            let os_thumbnail = refresh.file.album_accessible
+                && refresh.file.file_path.as_deref().is_some_and(crate::t_cloud_thumb::eligible);
+            if refresh.skipped && !os_thumbnail {
                 return Ok((refresh, None));
             }
             let needed = match Self::needs_refresh(&refresh.file, size, options) {
@@ -8718,7 +8728,7 @@ impl AThumb {
         force_jpeg: bool,
     ) -> Result<Option<Self>, String> {
         let accessible = Self::get_file_album_id(file_id)?.is_none_or(t_utils::album_accessible);
-        if !accessible || !t_utils::content_readable(file_path) {
+        if !accessible || !t_utils::thumbnail_source_available(file_path) {
             return Self::fetch(file_id);
         }
         if !force
